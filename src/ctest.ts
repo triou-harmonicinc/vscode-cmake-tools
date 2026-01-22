@@ -18,6 +18,7 @@ import { CMakeProject } from '@cmt/cmakeProject';
 import { handleCoverageInfoFiles } from '@cmt/coverage';
 import { CommandResult } from 'vscode-cmake-tools';
 import { FailurePattern, FailurePatternsConfig } from '@cmt/config';
+import { TerminalTaskRunner } from '@cmt/terminalTaskRunner';
 
 nls.config({ messageFormat: nls.MessageFormat.bundle, bundleFormat: nls.BundleFormat.standalone })();
 const localize: nls.LocalizeFunc = nls.loadMessageBundle();
@@ -746,40 +747,84 @@ export class CTestDriver implements vscode.Disposable {
     }
 
     private async runCTestImpl(driver: CMakeDriver, ctestPath: string, ctestArgs: string[], cancellationToken: vscode.CancellationToken, _customizedTask: boolean = false, consumer?: proc.CommandConsumer): Promise<CTestResults | undefined> {
-        const child = driver.executeCommand(
-            ctestPath, ctestArgs,
-            ((consumer) ? consumer : new CTestOutputLogger()),
-            { environment: await driver.getCTestCommandEnvironment(), cwd: driver.binaryDir });
-
-        const cancellationHandler = cancellationToken.onCancellationRequested(async () => {
-            if (child.child) {
-                await util.termProc(child.child);
+        const useTerminalColorization = driver.config.useTerminalColorization;
+        
+        if (useTerminalColorization) {
+            // Use terminal with shell integration for colorized output
+            const terminalRunner = new TerminalTaskRunner();
+            try {
+                const terminalResult = await terminalRunner.executeCommand(
+                    ctestPath,
+                    ctestArgs,
+                    {
+                        cwd: driver.binaryDir,
+                        environment: await driver.getCTestCommandEnvironment(),
+                        terminalName: 'CMake: CTest',
+                        show: true
+                    }
+                );
+                
+                if (terminalResult.hadShellIntegration && terminalResult.exitCode !== undefined) {
+                    if (terminalResult.exitCode === null) {
+                        log.info(localize('ctest.run.terminated', 'CTest run was terminated'));
+                    } else {
+                        log.info(localize('ctest.finished.with.code', 'CTest finished with return code {0}', terminalResult.exitCode));
+                    }
+                } else {
+                    log.info(localize('ctest.finished.in.terminal', 'CTest executed in terminal. Check terminal output for results.'));
+                }
+            } finally {
+                terminalRunner.dispose();
             }
-            log.info(localize('ctest.run.cancelled', 'CTest run was cancelled'));
-        });
-
-        const res = await child.result;
-
-        // Dispose of the cancellation handler so that it doesn't get sticky for other tests.
-        cancellationHandler?.dispose();
-
-        if (res.retc === null) {
-            log.info(localize('ctest.run.terminated', 'CTest run was terminated'));
+            
+            // Parse the test results file
+            const tagFile = path.join(driver.binaryDir, 'Testing', 'TAG');
+            const tag = (await fs.exists(tagFile)) ? (await fs.readFile(tagFile)).toString().split('\n')[0].trim() : null;
+            const tagDir = tag ? path.join(driver.binaryDir, 'Testing', tag) : null;
+            const resultsFile = tagDir ? path.join(tagDir, 'Test.xml') : null;
+            if (resultsFile && await fs.exists(resultsFile)) {
+                console.assert(tagDir);
+                return readTestResultsFile(resultsFile);
+            }
+            
+            return undefined;
         } else {
-            log.info(localize('ctest.finished.with.code', 'CTest finished with return code {0}', res.retc));
-        }
+            // Original implementation using driver.executeCommand
+            const child = driver.executeCommand(
+                ctestPath, ctestArgs,
+                ((consumer) ? consumer : new CTestOutputLogger()),
+                { environment: await driver.getCTestCommandEnvironment(), cwd: driver.binaryDir });
 
-        const tagFile = path.join(driver.binaryDir, 'Testing', 'TAG');
-        const tag = (await fs.exists(tagFile)) ? (await fs.readFile(tagFile)).toString().split('\n')[0].trim() : null;
-        const tagDir = tag ? path.join(driver.binaryDir, 'Testing', tag) : null;
-        const resultsFile = tagDir ? path.join(tagDir, 'Test.xml') : null;
-        if (resultsFile && await fs.exists(resultsFile)) {
-            // TODO: Should we handle the case where resultsFiles doesn't exist?
-            console.assert(tagDir);
-            return readTestResultsFile(resultsFile);
-        }
+            const cancellationHandler = cancellationToken.onCancellationRequested(async () => {
+                if (child.child) {
+                    await util.termProc(child.child);
+                }
+                log.info(localize('ctest.run.cancelled', 'CTest run was cancelled'));
+            });
 
-        return undefined;
+            const res = await child.result;
+
+            // Dispose of the cancellation handler so that it doesn't get sticky for other tests.
+            cancellationHandler?.dispose();
+
+            if (res.retc === null) {
+                log.info(localize('ctest.run.terminated', 'CTest run was terminated'));
+            } else {
+                log.info(localize('ctest.finished.with.code', 'CTest finished with return code {0}', res.retc));
+            }
+
+            const tagFile = path.join(driver.binaryDir, 'Testing', 'TAG');
+            const tag = (await fs.exists(tagFile)) ? (await fs.readFile(tagFile)).toString().split('\n')[0].trim() : null;
+            const tagDir = tag ? path.join(driver.binaryDir, 'Testing', tag) : null;
+            const resultsFile = tagDir ? path.join(tagDir, 'Test.xml') : null;
+            if (resultsFile && await fs.exists(resultsFile)) {
+                // TODO: Should we handle the case where resultsFiles doesn't exist?
+                console.assert(tagDir);
+                return readTestResultsFile(resultsFile);
+            }
+
+            return undefined;
+        }
     }
 
     private createTestItemAndSuiteTree(testName: string, testExplorerRoot: vscode.TestItem, initializedTestExplorer: vscode.TestController, uri?: vscode.Uri): TestAndParentSuite {

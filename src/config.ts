@@ -145,6 +145,9 @@ export interface AdvancedOptionConfig {
         inheritDefault?: StatusBarInheritOptionVisibility;
         statusBarLength?: number;
     };
+    output?: {
+        useTerminalColorization?: boolean;
+    };
 }
 
 export interface OptionConfig {
@@ -362,6 +365,9 @@ export class ConfigurationReader implements vscode.Disposable {
     }
     get clearOutputBeforeBuild(): boolean {
         return !!this.configData.clearOutputBeforeBuild;
+    }
+    get useTerminalColorization(): boolean {
+        return !!this.configData.options?.advanced?.output?.useTerminalColorization;
     }
     get configureSettings(): {[key: string]: boolean | number | string | string[] | util.CMakeValue} {
         return this.configData.configureSettings;

@@ -2200,6 +2200,12 @@
           "description": "%cmake-tools.configuration.cmake.clearOutputBeforeBuild.description%",
           "scope": "resource"
         },
+        "cmake.options.advanced.output.useTerminalColorization": {
+          "type": "boolean",
+          "default": false,
+          "description": "Use VS Code terminal with shell integration for colorized CMake build and test output. Requires shell integration to be enabled in your terminal.",
+          "scope": "resource"
+        },
         "cmake.configureSettings": {
           "type": "object",
           "default": {},

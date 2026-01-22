@@ -16,6 +16,7 @@ import * as telemetry from '@cmt/telemetry';
 import * as util from '@cmt/util';
 import * as expand from '@cmt/expand';
 import { CommandResult } from 'vscode-cmake-tools';
+import { TerminalTaskRunner } from './terminalTaskRunner';
 
 nls.config({ messageFormat: nls.MessageFormat.bundle, bundleFormat: nls.BundleFormat.standalone })();
 const localize: nls.LocalizeFunc = nls.loadMessageBundle();
@@ -350,6 +351,8 @@ export class CMakeTaskProvider implements vscode.TaskProvider {
 export class CustomBuildTaskTerminal extends proc.CommandConsumer implements vscode.Pseudoterminal {
     private writeEmitter = new vscode.EventEmitter<string>();
     private closeEmitter = new vscode.EventEmitter<number>();
+    private terminalTaskRunner?: TerminalTaskRunner;
+    
     public get onDidWrite(): vscode.Event<string> {
         return this.writeEmitter.event;
     }
@@ -414,6 +417,10 @@ export class CustomBuildTaskTerminal extends proc.CommandConsumer implements vsc
                 await util.termProc(this._process.child);
             }
             this._process = undefined;
+        }
+        if (this.terminalTaskRunner) {
+            this.terminalTaskRunner.dispose();
+            this.terminalTaskRunner = undefined;
         }
     }
 
@@ -580,27 +587,78 @@ export class CustomBuildTaskTerminal extends proc.CommandConsumer implements vsc
         }
         this.writeEmitter.fire(localize("build.started", "{0} task started....", taskName) + endOfLine);
         this.writeEmitter.fire(proc.buildCmdStr(cmakePath, args) + endOfLine);
-        try {
-            this._process = proc.execute(cmakePath, args, this, this.options);
-            const result: proc.ExecutionResult = await this._process.result;
-            this._process = undefined;
-            if (result.retc) {
+        
+        // Check if terminal colorization is enabled
+        const useTerminalColorization = cmakeDriver.config.useTerminalColorization;
+        
+        if (useTerminalColorization) {
+            // Use terminal with shell integration for colorized output
+            if (!this.terminalTaskRunner) {
+                this.terminalTaskRunner = new TerminalTaskRunner();
+            }
+            
+            try {
+                const terminalResult = await this.terminalTaskRunner.executeCommand(
+                    cmakePath,
+                    args,
+                    {
+                        cwd: this.options.cwd,
+                        environment: this.options.environment,
+                        terminalName: `CMake: ${taskName}`,
+                        show: true
+                    }
+                );
+                
+                let exitCode: number;
+                if (terminalResult.hadShellIntegration && terminalResult.exitCode !== undefined) {
+                    exitCode = terminalResult.exitCode;
+                    
+                    if (exitCode !== 0) {
+                        this.writeEmitter.fire(localize("build.finished.with.error", "{0} finished with error(s).", taskName) + endOfLine);
+                    } else {
+                        this.writeEmitter.fire(localize("build.finished.successfully", "{0} finished successfully.", taskName) + endOfLine);
+                    }
+                } else {
+                    // When using sendText fallback, we can't determine exit code
+                    this.writeEmitter.fire(localize("build.finished.check.terminal", "{0} task executed in terminal. Check terminal output for results.", taskName) + endOfLine);
+                    exitCode = 0; // Assume success when we can't determine
+                }
+                
+                if (doCloseEmitter) {
+                    this.closeEmitter.fire(exitCode);
+                }
+                return exitCode;
+            } catch (error) {
                 this.writeEmitter.fire(localize("build.finished.with.error", "{0} finished with error(s).", taskName) + endOfLine);
-            } else if (result.stderr || (result.stdout && result.stdout.includes(": warning"))) {
-                this.writeEmitter.fire(localize("build.finished.with.warnings", "{0} finished with warning(s).", taskName) + endOfLine);
-            } else {
-                this.writeEmitter.fire(localize("build.finished.successfully", "{0} finished successfully.", taskName) + endOfLine);
+                if (doCloseEmitter) {
+                    this.closeEmitter.fire(-1);
+                }
+                return -1;
             }
-            if (doCloseEmitter) {
-                this.closeEmitter.fire(result.retc ?? 0);
+        } else {
+            // Original implementation using proc.execute
+            try {
+                this._process = proc.execute(cmakePath, args, this, this.options);
+                const result: proc.ExecutionResult = await this._process.result;
+                this._process = undefined;
+                if (result.retc) {
+                    this.writeEmitter.fire(localize("build.finished.with.error", "{0} finished with error(s).", taskName) + endOfLine);
+                } else if (result.stderr || (result.stdout && result.stdout.includes(": warning"))) {
+                    this.writeEmitter.fire(localize("build.finished.with.warnings", "{0} finished with warning(s).", taskName) + endOfLine);
+                } else {
+                    this.writeEmitter.fire(localize("build.finished.successfully", "{0} finished successfully.", taskName) + endOfLine);
+                }
+                if (doCloseEmitter) {
+                    this.closeEmitter.fire(result.retc ?? 0);
+                }
+                return result.retc ?? 0;
+            } catch {
+                this.writeEmitter.fire(localize("build.finished.with.error", "{0} finished with error(s).", taskName) + endOfLine);
+                if (doCloseEmitter) {
+                    this.closeEmitter.fire(-1);
+                }
+                return -1;
             }
-            return result.retc ?? 0;
-        } catch {
-            this.writeEmitter.fire(localize("build.finished.with.error", "{0} finished with error(s).", taskName) + endOfLine);
-            if (doCloseEmitter) {
-                this.closeEmitter.fire(-1);
-            }
-            return -1;
         }
     }
 
